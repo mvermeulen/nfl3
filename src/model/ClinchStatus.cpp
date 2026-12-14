@@ -92,6 +92,62 @@ std::unordered_map<std::string, RecordBounds> computeBounds(const Season& season
     return bounds;
 }
 
+/**
+ * True when `team` has already won the head-to-head series against `other`:
+ * they have met at least once, every meeting is final, and `team` won more of
+ * them (a tied game counts half to each side). Head-to-head is the first
+ * tiebreaker for a two-team tie, so such a team wins any two-way tie with
+ * `other`, however the rest of the season plays out.
+ */
+bool ownsHeadToHead(const Season& season, const std::string& team, const std::string& other) {
+    double teamPoints = 0.0;
+    double otherPoints = 0.0;
+    int meetings = 0;
+    for (const auto& game : season.allGames()) {
+        const bool teamHome = game.homeTeam() == team && game.awayTeam() == other;
+        const bool teamAway = game.awayTeam() == team && game.homeTeam() == other;
+        if (!teamHome && !teamAway) {
+            continue;
+        }
+        if (!game.isFinal()) {
+            return false;  // Series not settled yet.
+        }
+        ++meetings;
+        if (game.isTie()) {
+            teamPoints += 0.5;
+            otherPoints += 0.5;
+        } else if (game.homeTeamWon() == teamHome) {
+            teamPoints += 1.0;
+        } else {
+            otherPoints += 1.0;
+        }
+    }
+    return meetings > 0 && teamPoints > otherPoints;
+}
+
+/**
+ * True when no team in `members` other than `a` and `b` can finish with win
+ * percentage `pct`, so a tie at that level can only be a two-team tie (the case
+ * head-to-head settles; multi-team ties follow different rules).
+ */
+bool onlyTwoCanFinishAt(const std::unordered_map<std::string, RecordBounds>& bounds,
+                        const std::vector<std::string>& members,
+                        const std::string& a, const std::string& b,
+                        double floorPct, double ceilingPct) {
+    for (const auto& abbr : members) {
+        if (abbr == a || abbr == b) {
+            continue;
+        }
+        const RecordBounds& other = bounds.at(abbr);
+        // `other` can land somewhere in [floorPct, ceilingPct] unless its range
+        // misses that window entirely.
+        if (greaterOrEqual(other.ceilingPct, floorPct) && greaterOrEqual(ceilingPct, other.floorPct)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool allGamesPlayed(const Season& season) {
     for (const auto& game : season.allGames()) {
         if (!game.isPlayed()) {
@@ -177,8 +233,14 @@ std::map<std::string, TeamClinchStatus> ClinchStatus::compute(const Season& seas
         // case; clinched when the reverse holds against every rival.
         // A division with a single team can only come from a partial fixture,
         // so leave it unflagged rather than credit a walkover title.
+        //
+        // Where the bounds only touch (the best this team can do equals the
+        // worst a rival can do, or vice versa) a tie is still reachable. If the
+        // head-to-head series between the two is settled and no third team can
+        // join that tie, head-to-head decides it, so the flag can still fire.
         const auto& rivals = divisionMembers[self.division];
         bool clinchedDivision = rivals.size() > 1;
+        std::vector<std::string> reachableRivals;  // Rivals that can finish level or ahead.
         for (const auto& rivalAbbr : rivals) {
             if (rivalAbbr == abbr) {
                 continue;
@@ -186,9 +248,28 @@ std::map<std::string, TeamClinchStatus> ClinchStatus::compute(const Season& seas
             const RecordBounds& rival = bounds.at(rivalAbbr);
             if (strictlyGreater(rival.floorPct, self.ceilingPct)) {
                 status.divisionEliminated = true;
+            } else if (greaterOrEqual(rival.floorPct, self.ceilingPct) &&
+                       ownsHeadToHead(evaluated, rivalAbbr, abbr) &&
+                       onlyTwoCanFinishAt(bounds, rivals, abbr, rivalAbbr,
+                                          self.ceilingPct, self.ceilingPct)) {
+                // The rival's floor meets this team's ceiling: at best a two-way
+                // tie that the rival wins on head-to-head.
+                status.divisionEliminated = true;
             }
             if (!strictlyGreater(self.floorPct, rival.ceilingPct)) {
-                clinchedDivision = false;
+                reachableRivals.push_back(rivalAbbr);
+            }
+        }
+        if (!reachableRivals.empty()) {
+            clinchedDivision = false;
+            // Exactly one rival can still draw level (never pass): a tie with it
+            // is necessarily two-way, since every other rival finishes strictly
+            // below this team's floor, and head-to-head settles it.
+            if (reachableRivals.size() == 1) {
+                const std::string& rivalAbbr = reachableRivals.front();
+                const RecordBounds& rival = bounds.at(rivalAbbr);
+                clinchedDivision = !strictlyGreater(rival.ceilingPct, self.floorPct) &&
+                                   ownsHeadToHead(evaluated, abbr, rivalAbbr);
             }
         }
         status.divisionClinched = clinchedDivision;
@@ -245,7 +326,8 @@ std::map<std::string, TeamClinchStatus> ClinchStatus::compute(const Season& seas
             }
         }
 
-        status.playoffClinched = maxNonWinnersAhead < wildcardSpots;
+        // A division title is itself a playoff berth.
+        status.playoffClinched = maxNonWinnersAhead < wildcardSpots || status.divisionClinched;
 
         statuses[abbr] = status;
     }

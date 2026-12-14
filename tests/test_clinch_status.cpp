@@ -342,3 +342,53 @@ TEST_CASE("A finished season resolves identical records through the standings", 
         REQUIRE_FALSE(statuses.at(standings[i]->abbreviation()).divisionClinched);
     }
 }
+
+namespace {
+
+// West division where W1 (floor 12/17) and W2 (ceiling 12/17) can only meet at
+// exactly 12-5, with W1 already 1-0 against W2. Records include that meeting.
+// `extraMeeting` adds a still-scheduled W1-W2 rematch (taken out of each team's
+// filler games so the bounds are unchanged); `w3CanTie` lifts W3 so it too can
+// reach 12-5.
+Season buildHeadToHeadSeason(bool extraMeeting, bool w3CanTie) {
+    auto specs = uniformAfc(7, 7, 3);
+    const int rematch = extraMeeting ? 1 : 0;
+    setSpec(specs, "W1", 11, 0, 5 - rematch);  // + win over W2 = 12-0, 5 left
+    setSpec(specs, "W2", 8, 4, 4 - rematch);   // + loss to W1 = 8-5, 4 left
+    setSpec(specs, "W3", w3CanTie ? 8 : 0, w3CanTie ? 5 : 14, w3CanTie ? 4 : 3);
+    setSpec(specs, "W4", 0, 14, 3);
+
+    Season season = buildAfcSeason(specs);
+    season.addGame(Game(10, "2026-11-15", "W1", "W2", 27, 20, "final"));
+    if (extraMeeting) {
+        season.addGame(Game(17, "2027-01-03", "W2", "W1", 0, 0, "scheduled"));
+    }
+    season.computeStandings();
+    return season;
+}
+
+}  // namespace
+
+TEST_CASE("A settled head-to-head series decides a reachable two-team division tie", "[clinch]") {
+    const auto statuses = ClinchStatus::compute(buildHeadToHeadSeason(false, false));
+
+    REQUIRE(statuses.at("W1").divisionClinched);
+    REQUIRE(statuses.at("W1").playoffClinched);
+    REQUIRE(statuses.at("W2").divisionEliminated);
+    REQUIRE_FALSE(statuses.at("W2").divisionClinched);
+}
+
+TEST_CASE("Head-to-head does not count until every meeting is final", "[clinch]") {
+    const auto statuses = ClinchStatus::compute(buildHeadToHeadSeason(true, false));
+
+    REQUIRE_FALSE(statuses.at("W1").divisionClinched);
+    REQUIRE_FALSE(statuses.at("W2").divisionEliminated);
+}
+
+TEST_CASE("Head-to-head is not applied when a third team can join the tie", "[clinch]") {
+    const auto statuses = ClinchStatus::compute(buildHeadToHeadSeason(false, true));
+
+    REQUIRE_FALSE(statuses.at("W1").divisionClinched);
+    REQUIRE_FALSE(statuses.at("W2").divisionEliminated);
+    REQUIRE_FALSE(statuses.at("W3").divisionEliminated);
+}
