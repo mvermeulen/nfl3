@@ -834,6 +834,12 @@ static std::string buildDashboardHtml() {
       box-shadow: inset 3px 0 0 var(--success-color);
     }
 
+    /* Playoff berth clinched, but division title (or wild card) still open. */
+    .status-berth {
+      background: rgba(16, 185, 129, 0.07);
+      box-shadow: inset 3px 0 0 rgba(16, 185, 129, 0.55);
+    }
+
     .status-eliminated {
       background: rgba(244, 63, 94, 0.1);
       box-shadow: inset 3px 0 0 var(--danger-color);
@@ -863,6 +869,13 @@ static std::string buildDashboardHtml() {
     .status-badge.eliminated {
       background: var(--danger-bg);
       color: var(--danger-color);
+    }
+
+    .status-badge.muted {
+      background: transparent;
+      border: 1px solid var(--border-color);
+      color: var(--text-secondary);
+      font-weight: 600;
     }
 
     .status-legend {
@@ -1333,8 +1346,10 @@ static std::string buildDashboardHtml() {
       </div>
 
       <div class="status-legend">
-        <span><span class="swatch" style="background:var(--success-color)"></span>Clinched (mathematically guaranteed)</span>
-        <span><span class="swatch" style="background:var(--danger-color)"></span>Eliminated (mathematically impossible)</span>
+        <span><span class="swatch" style="background:var(--success-color)"></span>DIVISION: clinched the division</span>
+        <span><span class="swatch" style="background:rgba(16,185,129,0.55)"></span>PLAYOFFS: clinched a playoff spot (division or wild card still to be settled)</span>
+        <span><span class="swatch" style="background:var(--danger-color)"></span>ELIMINATED: out of both division and wild card contention</span>
+        <span><span class="swatch" style="border:1px solid var(--border-color)"></span>NO DIV: can't win the division, still alive for a wild card</span>
       </div>
 
       <div id="standings-container" class="division-grid">
@@ -1887,13 +1902,23 @@ static std::string buildDashboardHtml() {
               const isLeader = idx === 0;
               const winPct = (team.win_pct * 100).toFixed(1) + "%";
               const divisionProb = (team.division_prob * 100).toFixed(1) + "%";
-              const rowClass = statusRowClass(team.division_clinched, team.division_eliminated,
-                                              isLeader ? "playoff-row-highlight" : "");
+              // Precedence: division title > playoff berth > full elimination >
+              // division-only elimination (still alive for a wild card).
+              const fullyEliminated = team.division_eliminated && team.wildcard_eliminated;
+              let rowClass = isLeader ? "playoff-row-highlight" : "";
               let badge = "";
               if (team.division_clinched) {
-                badge = statusBadge("clinched", "CLINCHED", "Clinched the division");
+                rowClass = "status-clinched";
+                badge = statusBadge("clinched", "DIVISION", "Clinched the division");
+              } else if (team.playoff_clinched) {
+                rowClass = "status-berth";
+                badge = statusBadge("clinched", "PLAYOFFS",
+                                    "Clinched a playoff spot (division title or wild card not yet determined)");
+              } else if (fullyEliminated) {
+                rowClass = "status-eliminated";
+                badge = statusBadge("eliminated", "ELIMINATED", "Eliminated from playoff contention");
               } else if (team.division_eliminated) {
-                badge = statusBadge("eliminated", "ELIMINATED", "Eliminated from winning the division");
+                badge = statusBadge("muted", "NO DIV", "Eliminated from winning the division; still alive for a wild card");
               }
               const probColor = team.division_eliminated ? "var(--danger-color)" : "var(--success-color)";
               tableRows += `
@@ -1947,10 +1972,11 @@ static std::string buildDashboardHtml() {
               const wildcardProb = (team.wildcard_prob * 100).toFixed(1) + "%";
               // Teams eliminated from wild card contention never reach this
               // list, so only the clinch side of the indicator can fire here.
-              const rowClass = statusRowClass(team.playoff_clinched, false,
-                                              inWildcardSpot ? "playoff-row-highlight" : "");
+              const rowClass = team.playoff_clinched
+                ? "status-berth"
+                : (inWildcardSpot ? "playoff-row-highlight" : "");
               const badge = team.playoff_clinched
-                ? statusBadge("clinched", "CLINCHED", "Clinched a playoff berth")
+                ? statusBadge("clinched", "PLAYOFFS", "Clinched a playoff spot")
                 : "";
               // The dashed cut line marks the last wild card spot; drop it when
               // there is nothing left below it to separate.
